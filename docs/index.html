@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>api-bill · AI API 费用估算</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+         margin: 0; padding: 16px; line-height: 1.55; max-width: 720px; margin-inline: auto; }
+  h1 { font-size: 1.5rem; margin: 8px 0 4px; }
+  h2 { font-size: 1.1rem; margin: 24px 0 8px; }
+  .note { opacity: .75; font-size: .9rem; }
+  label { display: block; margin: 10px 0 4px; font-size: .95rem; }
+  input[type="number"] { width: 100%; padding: 10px; font-size: 1rem;
+    border: 1px solid #8886; border-radius: 8px; background: transparent; color: inherit; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .check { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
+  .check input { width: 20px; height: 20px; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: .92rem; }
+  th, td { padding: 7px 6px; border-bottom: 1px solid #8884; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  tr.cheapest td { font-weight: 700; }
+  .tag { font-size: .78rem; opacity: .7; font-weight: 400; }
+  .price-table input { width: 72px; padding: 6px 4px; font-size: .9rem; text-align: right; }
+  .scroll { overflow-x: auto; }
+  footer { margin-top: 32px; font-size: .9rem; opacity: .85; }
+  footer a { margin-right: 12px; }
+</style>
+</head>
+<body>
+<h1>💸 api-bill · AI API 费用估算</h1>
+<p class="note">价格核对日期：2026-12-15，以官网为准。单位：USD / 百万 token。
+example-cheap、example-pro 是示例价格，请自行核对后修改。
+<a href="https://github.com/zaoqibushuijiao-ctrl/api-bill/blob/main/TUTORIAL.zh-CN.md">中文教程</a></p>
+
+<h2>按 token 估算</h2>
+<div class="row">
+  <div><label for="inTokens">输入 token</label>
+  <input type="number" id="inTokens" value="100000" min="0" inputmode="numeric"></div>
+  <div><label for="outTokens">输出 token</label>
+  <input type="number" id="outTokens" value="50000" min="0" inputmode="numeric"></div>
+</div>
+<label class="check"><input type="checkbox" id="peak"> 高峰价</label>
+<div class="scroll"><table id="tokenResult"></table></div>
+
+<h2>按每天请求数估算月费（30 天）</h2>
+<div class="row">
+  <div><label for="reqPerDay">每天请求数</label>
+  <input type="number" id="reqPerDay" value="100" min="0" inputmode="numeric"></div>
+  <div><label for="inPerReq">每次输入 token</label>
+  <input type="number" id="inPerReq" value="2000" min="0" inputmode="numeric"></div>
+</div>
+<label for="outPerReq">每次输出 token</label>
+<input type="number" id="outPerReq" value="1000" min="0" inputmode="numeric">
+<div class="scroll"><table id="monthlyResult"></table></div>
+
+<h2>价格表（可编辑，USD / 百万 token）</h2>
+<p class="note">官网调价了就直接改下面的数字，结果立刻重新计算。</p>
+<div class="scroll"><table class="price-table" id="priceTable"></table></div>
+
+<footer>
+  <p>姊妹项目：
+    <a href="https://zaoqibushuijiao-ctrl.github.io/should-i-clone/">should-i-clone</a>
+    <a href="https://zaoqibushuijiao-ctrl.github.io/clone-size/">clone-size</a>
+    <a href="https://zaoqibushuijiao-ctrl.github.io/still-alive/">still-alive</a>
+    <a href="https://zaoqibushuijiao-ctrl.github.io/readme-doctor/">readme-doctor</a>
+  </p>
+  <p class="note">纯前端计算，不联网、不上传数据。MIT © 2026 pei</p>
+</footer>
+
+<script>
+"use strict";
+// Prices checked 2026-12-15; official pricing prevails. example-* are
+// editable placeholders, not any vendor's prices.
+const MODELS = [
+  { name: "deepseek-flash",  input: 0.15, output: 0.60, peakInput: 0.30, peakOutput: 1.20, example: false },
+  { name: "deepseek-v4-pro", input: 0.66, output: 1.98, peakInput: 1.32, peakOutput: 3.96, example: false },
+  { name: "example-cheap",   input: 0.10, output: 0.40, peakInput: 0.10, peakOutput: 0.40, example: true },
+  { name: "example-pro",     input: 1.00, output: 4.00, peakInput: 1.00, peakOutput: 4.00, example: true },
+];
+const $ = id => document.getElementById(id);
+const num = id => Math.max(0, parseFloat($(id).value) || 0);
+const usd = v => "$" + (Math.abs(v) >= 100
+  ? v.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2})
+  : v.toFixed(4));
+
+function buildPriceTable() {
+  const fields = [["input", "输入"], ["output", "输出"],
+                  ["peakInput", "高峰输入"], ["peakOutput", "高峰输出"]];
+  let html = "<tr><th>模型</th>" + fields.map(f => `<th>${f[1]}</th>`).join("") + "</tr>";
+  MODELS.forEach((m, i) => {
+    html += `<tr><td>${m.name}${m.example ? ' <span class="tag">示例</span>' : ""}</td>` +
+      fields.map(([key]) =>
+        `<td><input type="number" step="0.01" min="0" value="${m[key]}"
+              data-model="${i}" data-field="${key}" inputmode="decimal"></td>`).join("") +
+      "</tr>";
+  });
+  $("priceTable").innerHTML = html;
+  document.querySelectorAll("#priceTable input").forEach(el =>
+    el.addEventListener("input", () => {
+      MODELS[+el.dataset.model][el.dataset.field] =
+        Math.max(0, parseFloat(el.value) || 0);
+      calc();
+    }));
+}
+
+function estimate(inTokens, outTokens, peak) {
+  return MODELS.map(m => {
+    const inCost = inTokens / 1e6 * (peak ? m.peakInput : m.input);
+    const outCost = outTokens / 1e6 * (peak ? m.peakOutput : m.output);
+    return { name: m.name, example: m.example, inCost, outCost,
+             total: inCost + outCost };
+  }).sort((a, b) => a.total - b.total);
+}
+
+function render(el, headers, rows) {
+  el.innerHTML = "<tr>" + headers.map(h => `<th>${h}</th>`).join("") + "</tr>" +
+    rows.map((r, i) =>
+      `<tr class="${i === 0 ? "cheapest" : ""}">` +
+      r.map(c => `<td>${c}</td>`).join("") + "</tr>").join("");
+}
+
+function label(r, isCheapest) {
+  return r.name + (isCheapest ? " ★ 最便宜" : "") +
+    (r.example ? ' <span class="tag">示例价格</span>' : "");
+}
+
+function calc() {
+  const peak = $("peak").checked;
+  const byToken = estimate(num("inTokens"), num("outTokens"), peak);
+  render($("tokenResult"), ["模型", "输入", "输出", "合计"],
+    byToken.map((r, i) => [label(r, i === 0), usd(r.inCost), usd(r.outCost), usd(r.total)]));
+  const daily = estimate(num("reqPerDay") * num("inPerReq"),
+                         num("reqPerDay") * num("outPerReq"), peak);
+  render($("monthlyResult"), ["模型", "每天", "每月（30 天）"],
+    daily.map((r, i) => [label(r, i === 0), usd(r.total), usd(r.total * 30)]));
+}
+
+["inTokens", "outTokens", "reqPerDay", "inPerReq", "outPerReq", "peak"]
+  .forEach(id => $(id).addEventListener("input", calc));
+buildPriceTable();
+calc();
+</script>
+</body>
+</html>
